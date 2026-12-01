@@ -1,13 +1,13 @@
 # Distributed Vector Orthonormalization with MPI
 
-This project uses `mpi4py` and NumPy to compute an orthonormal basis from three distributed vectors with the Modified Gram–Schmidt algorithm.
+This project uses `mpi4py` and NumPy to compute an orthonormal basis from four distributed vectors with the Modified Gram–Schmidt algorithm.
 
 ## What the program does
 
 - Each MPI rank stores a local piece of each vector. Local pieces can have different lengths.
 - `Exscan` calculates each rank's starting position without requiring it to know the other ranks' local lengths.
 - `Allreduce` combines local dot products to calculate global dot products and vector norms.
-- The program constructs three orthonormal vectors and checks their norms and pairwise dot products.
+- The program constructs four orthonormal vectors and checks their norms and pairwise dot products.
 
 ## Requirements
 

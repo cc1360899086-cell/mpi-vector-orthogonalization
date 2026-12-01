@@ -22,8 +22,12 @@ def make_test_vectors(comm):
     v1 = np.ones(n_local, dtype=np.float64)
     v2 = 0.5 * v1 + np.sin(0.1 * x)
     v3 = 0.3 * v1 - 0.6 * v2 + np.cos(0.2 * x)
+    v4 = 0.2 * v1 + 0.1 * v2 - 0.4 * v3 + np.sin(0.3 * x)
 
-    return v1, v2, v3
+    return v1, v2, v3, v4
+
+
+
 def dist_dot(comm, u_local, v_local):
     local_sum = np.array([np.dot(u_local, v_local)], dtype=np.float64)
     global_sum = np.zeros(1, dtype=np.float64)
@@ -35,59 +39,34 @@ def dist_dot(comm, u_local, v_local):
 def dist_norm(comm, u_local):
     return float(np.sqrt(dist_dot(comm, u_local, u_local)))
 
-def orthonormalize_three(comm, v1, v2, v3):
-    # Copy the inputs so the original vectors remain unchanged
-    w1 = v1.copy()
-    w2 = v2.copy()
-    w3 = v3.copy()
+def orthonormalize_vectors(comm, vectors):
+    q_vectors = []
 
-    # Normalize the first vector
-    norm1 = dist_norm(comm, w1)
-    if norm1 < 1e-12:
-        raise ValueError("The first vector has zero norm.")
-    q1 = w1 / norm1
+    for index, vector in enumerate(vectors):
+        work = vector.copy()
 
-    # Remove q1's projection from the second and third vectors
-    local_projections = np.array(
-        [np.dot(q1, w2), np.dot(q1, w3)],
-        dtype=np.float64,
-    )
-    global_projections = np.zeros(2, dtype=np.float64)
-    comm.Allreduce(local_projections, global_projections, op=MPI.SUM)
+        for q in q_vectors:
+            work -= dist_dot(comm, q, work) * q
 
-    w2 -= global_projections[0] * q1
-    w3 -= global_projections[1] * q1
+        norm = dist_norm(comm, work)
+        if norm < 1e-12:
+            raise ValueError(
+                f"Vector {index + 1} is linearly dependent on previous vectors."
+            )
 
-    # Normalize the updated second vector
-    norm2 = dist_norm(comm, w2)
-    if norm2 < 1e-12:
-        raise ValueError("The first two vectors are linearly dependent.")
-    q2 = w2 / norm2
+        q_vectors.append(work / norm)
 
-    # Remove q2's projection from the third vector
-    w3 -= dist_dot(comm, q2, w3) * q2
-
-    # Normalize the updated third vector
-    norm3 = dist_norm(comm, w3)
-    if norm3 < 1e-12:
-        raise ValueError("The three vectors are linearly dependent.")
-    q3 = w3 / norm3
-
-    return q1, q2, q3
+    return q_vectors
 
 
-def check_basis(comm, q1, q2, q3):
+def check_basis(comm, q_vectors):
     rank = comm.Get_rank()
 
-    norms = [
-        dist_norm(comm, q1),
-        dist_norm(comm, q2),
-        dist_norm(comm, q3),
-    ]
+    norms = [dist_norm(comm, q) for q in q_vectors]
     dots = [
-        dist_dot(comm, q1, q2),
-        dist_dot(comm, q1, q3),
-        dist_dot(comm, q2, q3),
+        dist_dot(comm, q_vectors[i], q_vectors[j])
+        for i in range(len(q_vectors))
+        for j in range(i + 1, len(q_vectors))
     ]
 
     tolerance = 1e-10
@@ -103,20 +82,48 @@ def check_basis(comm, q1, q2, q3):
 
     return passed
 
+def gather_uneven(comm, local_vec):
+    rank = comm.Get_rank()
+    size = comm.Get_size()
+
+    local_size = np.array([len(local_vec)], dtype=np.int64)
+    counts = np.empty(size, dtype=np.int64) if rank == 0 else None
+    comm.Gather(local_size, counts, root=0)
+
+    if rank == 0:
+        displacements = np.zeros(size, dtype=np.int64)
+        displacements[1:] = np.cumsum(counts[:-1])
+
+        full_vec = np.empty(int(np.sum(counts)), dtype=np.float64)
+        receive_buffer = [
+            full_vec,
+            counts,
+            displacements,
+            MPI.DOUBLE,
+        ]
+    else:
+        full_vec = None
+        receive_buffer = None
+
+    comm.Gatherv(local_vec, receive_buffer, root=0)
+    return full_vec
+
 
 def main():
     comm = MPI.COMM_WORLD
     rank = comm.Get_rank()
     size = comm.Get_size()
 
-    v1, v2, v3 = make_test_vectors(comm)
-    print(f"Rank {rank}: local vector length = {len(v1)}")
+    vectors = make_test_vectors(comm)
+    print(f"Rank {rank}: local vector length = {len(vectors[0])}")
 
-    q1, q2, q3 = orthonormalize_three(comm, v1, v2, v3)
-    check_basis(comm, q1, q2, q3)
+    q_vectors = orthonormalize_vectors(comm, vectors)
+    check_basis(comm, q_vectors)
+    q1_full = gather_uneven(comm, q_vectors[0])
 
     if rank == 0:
         print(f"Finished using {size} MPI process(es).")
+        print(f"Gathered q1 length on Rank 0: {len(q1_full)}")
 
 if __name__ == "__main__":
     main()
